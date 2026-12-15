@@ -3298,7 +3298,11 @@ def record_promo_message(
                 INSERT INTO promo_messages (
                     message_id, user_id, guild_id, is_promo, content, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(message_id) DO NOTHING
+                ON CONFLICT(message_id) DO UPDATE SET
+                    is_promo = excluded.is_promo,
+                    content = excluded.content
+                WHERE promo_messages.is_promo != excluded.is_promo
+                   OR promo_messages.content != excluded.content
                 """,
                 (
                     message_id,
@@ -3346,6 +3350,7 @@ def promo_message_counts(user_id: str, guild_id: str) -> Dict[str, int]:
                 SELECT COUNT(*) AS total, COALESCE(SUM(is_promo), 0) AS promo
                 FROM promo_messages
                 WHERE user_id = ? AND guild_id = ?
+                  AND content IS NOT NULL AND TRIM(content) != ''
                 """,
                 (user_id, guild_id),
             )
