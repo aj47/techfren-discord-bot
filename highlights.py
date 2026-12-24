@@ -17,6 +17,7 @@ import asyncio
 import hashlib
 import json
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -41,9 +42,10 @@ THREAD_NAMES = {
 }
 COLORS = {"digest": 0x8B3CFF, "questions": 0x3B82F6, "trending": 0xF97316}
 
-TOP_STORIES = 4
+TOP_STORIES = 3
 EARLIER_DAYS = 2
 CARD_ROWS = 5
+QUESTION_ROWS = 4
 THREAD_ROWS = 15
 WEEK_MINUTES = 10080  # longest auto-archive Discord allows
 RESCAN_SECONDS = 86400
@@ -117,6 +119,40 @@ def _digest(value: Any) -> str:
     return hashlib.sha1(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
 
+LAYOUT = 2  # raise when _layout changes, so existing cards are redrawn
+
+
+@dataclass
+class CardContent:
+    """Markdown blocks with a divider between each, a small print line, and link buttons."""
+
+    blocks: List[str]
+    buttons: List[tuple]
+    note: str = ""
+
+
+def _layout(name: str, content: CardContent) -> discord.ui.LayoutView:
+    box = discord.ui.Container(accent_colour=COLORS[name])
+    for i, block in enumerate(content.blocks):
+        if i:
+            box.add_item(discord.ui.Separator())
+        box.add_item(discord.ui.TextDisplay(block))
+    if content.buttons:
+        row = discord.ui.ActionRow()
+        for label, emoji, url in content.buttons:
+            row.add_item(discord.ui.Button(label=label, emoji=emoji, url=url))
+        box.add_item(row)
+    updated = f"updated <t:{int(datetime.now(timezone.utc).timestamp())}:R>"
+    box.add_item(discord.ui.TextDisplay(f"-# {content.note} · {updated}" if content.note else f"-# {updated}"))
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(box)
+    return view
+
+
+def _link(label: str, url: str) -> str:
+    return f"[{label}]({url.replace('(', '%28').replace(')', '%29')})"
+
+
 class Card:
     def __init__(self, name: str, message, thread, state: Dict[str, Any], created: bool):
         self.name = name
@@ -125,16 +161,13 @@ class Card:
         self.state = state
         self.created = created
 
-    async def show(self, embed: discord.Embed, buttons: List[tuple]) -> None:
+    async def show(self, content: "CardContent") -> None:
         """Edit the card, but only when something on it changed."""
-        mark = _digest([embed.to_dict(), buttons])
+        mark = _digest([LAYOUT, content.blocks, content.buttons, content.note])
         if self.state.get("shown") == mark:
             return
-        embed.timestamp = datetime.now(timezone.utc)
-        view = discord.ui.View(timeout=None)
-        for label, url in buttons:
-            view.add_item(discord.ui.Button(label=label, url=url))
-        await self.message.edit(content=None, embed=embed, view=view)
+        # Clearing content and embeds lets a card made with an older layout switch over.
+        await self.message.edit(content=None, embeds=[], view=_layout(self.name, content))
         self.state["shown"] = mark
         _save(self.name, self.state)
 
@@ -179,7 +212,7 @@ async def _open_card(name: str) -> Card:
             logger.warning("highlights: the %s card is gone, making it again", name)
     if message is None:
         message = await channel.send(
-            embed=discord.Embed(title=THREAD_NAMES[name], description="Loading…", color=COLORS[name]),
+            view=_layout(name, CardContent([f"## {THREAD_NAMES[name]}\nLoading…"], [])),
             allowed_mentions=_NO_PINGS,
         )
         state = {"channel_id": channel.id, "message_id": message.id}
@@ -261,40 +294,34 @@ def recent_digests(limit: int = 3) -> List[Dict[str, Any]]:
     return list(days.values())[:limit]
 
 
-def build_digest_card(digests: List[Dict[str, Any]], jumps: Dict[str, str]) -> tuple:
+def build_digest_card(digests: List[Dict[str, Any]], jumps: Dict[str, str]) -> CardContent:
+    archive = ("All past highlights", "🗂️", ARCHIVE_URL)
     if not digests:
-        return discord.Embed(
-            title="📊 Daily digest", description="The first digest is on its way.", color=COLORS["digest"]
-        ), [("All highlights", ARCHIVE_URL)]
+        return CardContent(["## 📊 Daily digest\nThe first digest is on its way."], [archive])
     latest = digests[0]
-    lines = []
+    stories = []
     for story in top_stories(latest["summary_text"])[:TOP_STORIES]:
-        line = f"• **{_shorten(story['topic'], 70)}**"
+        topic = _shorten(story["topic"], 70)
+        text = f"**{_link(topic, story['url']) if story['url'] else topic}**"
         if story["detail"]:
-            line += f" – {_shorten(story['detail'], 90)}"
-        if story["url"]:
-            line += f" [↗]({story['url']})"
-        lines.append(line)
-    if not lines:
-        lines = [_shorten(re.sub(r"[*`#]", "", latest["summary_text"]).strip(), 300)]
-    embed = discord.Embed(
-        title=f"📊 Daily digest · {_day(latest['date'])}",
-        description="\n".join(lines),
-        color=COLORS["digest"],
-    )
+            text += f"\n-# {_shorten(story['detail'], 100)}"
+        stories.append(text)
+    if not stories:
+        stories = [_shorten(re.sub(r"[*`#]", "", latest["summary_text"]).strip(), 300)]
+    blocks = [f"## 📊 Daily digest\n-# {_day(latest['date'])}", "\n".join(stories)]
     earlier = []
     for old in digests[1 : 1 + EARLIER_DAYS]:
         url = jumps.get(old["date"]) or f"{ARCHIVE_URL}/{old['date']}"
-        topics = " · ".join(_shorten(s["topic"], 40) for s in top_stories(old["summary_text"])[:3])
-        earlier.append(f"[**{_short_day(old['date'])}**]({url}) {topics}".strip())
+        topics = " · ".join(_shorten(s["topic"], 32) for s in top_stories(old["summary_text"])[:2])
+        earlier.append(f"**{_link(_short_day(old['date']), url)}**\n-# {topics}".rstrip("\n-# "))
     if earlier:
-        embed.add_field(name="Earlier", value="\n".join(earlier)[:1024], inline=False)
-    embed.set_footer(text=f"{latest['message_count']} messages · {latest['active_users']} people · updated")
+        blocks.append("\n".join(earlier))
     page = f"{ARCHIVE_URL}/{latest['date']}"
-    return embed, [
-        ("Read full digest", jumps.get(latest["date"]) or page),
-        ("All past highlights", ARCHIVE_URL),
-    ]
+    return CardContent(
+        blocks,
+        [("Read full digest", "📖", jumps.get(latest["date"]) or page), archive],
+        f"{latest['message_count']} messages · {latest['active_users']} people",
+    )
 
 
 async def _split(text: str) -> List[str]:
@@ -330,7 +357,7 @@ async def _seed_digests(card: Card, skip: Optional[str] = None) -> None:
 
 
 async def _show_digest(card: Card) -> None:
-    await card.show(*build_digest_card(recent_digests(1 + EARLIER_DAYS), card.state.get("jumps") or {}))
+    await card.show(build_digest_card(recent_digests(1 + EARLIER_DAYS), card.state.get("jumps") or {}))
 
 
 async def publish_digest(date: str, summary_text: str, points_text: Optional[str] = None) -> bool:
@@ -387,20 +414,22 @@ async def current_questions(now: Optional[datetime] = None) -> List[Dict[str, An
     return found[::-1][:limit]
 
 
-def build_questions_card(questions: List[Dict[str, Any]], thread_url: str) -> tuple:
-    embed = discord.Embed(title="🙋 Open questions", color=COLORS["questions"])
-    embed.set_footer(text="Last 24 hours · replying to a question clears it · updated")
+def build_questions_card(questions: List[Dict[str, Any]], thread_url: str) -> CardContent:
+    note = "Reply to a question to clear it"
     if not questions:
-        embed.description = "All caught up. No unanswered questions right now."
-        return embed, []
-    embed.title += f" · {len(questions)} waiting"
-    embed.description = "\n".join(
-        f"• **{trending.clean_title(q.get('author_name') or 'someone', 30)}** – "
-        f"{trending.clean_title(q.get('excerpt') or '', 110)} [answer ↗]({q['url']})"
-        for q in questions[:CARD_ROWS]
+        return CardContent(["## 🙋 Open questions\nAll caught up. No unanswered questions right now."], [], note)
+    rows = [
+        f"**{_link(trending.clean_title(q.get('excerpt') or '', 100), q['url'])}**\n"
+        f"-# {trending.clean_title(q.get('author_name') or 'someone', 30)} in #{q.get('channel_name') or 'general'}"
+        for q in questions[:QUESTION_ROWS]
+    ]
+    count = len(questions)
+    label = f"See all {count}" if count > QUESTION_ROWS else "Details"
+    return CardContent(
+        [f"## 🙋 Open questions\n-# {count} waiting for an answer from the last 24 hours", "\n".join(rows)],
+        [(label, "💬", thread_url)],
+        note,
     )
-    more = len(questions) - CARD_ROWS
-    return embed, ([(f"See all {len(questions)}", thread_url)] if more > 0 else [("Details", thread_url)])
 
 
 def _pack(lines: List[str], limit: int = 1900) -> List[str]:
@@ -421,18 +450,20 @@ async def _refresh_questions() -> None:
     # Wrapped links do not unfurl into a wall of previews.
     body = re.sub(r"(?<![<(])(https://discord\.com/channels/\S+)", r"<\1>", body)
     await card.show_list(_pack(body.split("\n")))
-    await card.show(*build_questions_card(questions, card.thread.jump_url))
+    await card.show(build_questions_card(questions, card.thread.jump_url))
 
 
 # -- trending ----------------------------------------------------------------
-def build_trending_card(rows: List[Dict[str, Any]], thread_url: str) -> tuple:
-    embed = discord.Embed(title="🔥 Trending links", color=COLORS["trending"])
-    embed.set_footer(text="Vote 🔼 on any link to move it up · updated")
-    if rows:
-        embed.description = "\n".join(trending.render_row(i, r) for i, r in enumerate(rows[:CARD_ROWS], 1))
-    else:
-        embed.description = "Nothing has picked up votes or replies yet."
-    return embed, [("See more", thread_url), ("All links", f"{SITE_URL}/resources")]
+def build_trending_card(rows: List[Dict[str, Any]], thread_url: str) -> CardContent:
+    lines = [trending.render_row(i, row, stacked=True) for i, row in enumerate(rows[:CARD_ROWS], 1)]
+    return CardContent(
+        [
+            "## 🔥 Trending links\n-# What people are voting on, replying to and sharing",
+            "\n".join(lines) or "Nothing has picked up votes or replies yet.",
+        ],
+        [("See more", "📈", thread_url), ("All links", "🔗", f"{SITE_URL}/resources")],
+        "Vote 🔼 on a link to move it up",
+    )
 
 
 def trending_lists(today: List[Dict[str, Any]], week: List[Dict[str, Any]]) -> List[str]:
@@ -462,7 +493,7 @@ async def _refresh_trending() -> None:
     await tracker.fill_titles(discord_client, hot[:CARD_ROWS] + today[:THREAD_ROWS] + week[:THREAD_ROWS])
     card = await _open_card("trending")
     await card.show_list(trending_lists(today, week))
-    await card.show(*build_trending_card(hot, card.thread.jump_url))
+    await card.show(build_trending_card(hot, card.thread.jump_url))
 
 
 # -- upkeep ------------------------------------------------------------------

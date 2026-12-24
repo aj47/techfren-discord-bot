@@ -307,7 +307,8 @@ class Tracker:
         return rows
 
 
-def render_row(number: int, row: Dict[str, Any]) -> str:
+def render_row(number: int, row: Dict[str, Any], stacked: bool = False) -> str:
+    """One link. Stacked puts the counts on a small line below the title."""
     share = row["share"]
     title = row["title"] or fallback_title(row["url"])
     stats = []
@@ -321,4 +322,7 @@ def render_row(number: int, row: Dict[str, Any]) -> str:
         stats.append(f"🔁 {row['sharers']}")
     channel = clean_title(share.channel_name, 30)
     url = row["url"].replace("(", "%28").replace(")", "%29")
-    return f"{number}. [{title}]({url}) · {' · '.join(stats)} · [#{channel}]({share.jump})"
+    counts = f"{' · '.join(stats)} · [#{channel}]({share.jump})"
+    if stacked:
+        return f"**{number}. [{title}]({url})**\n-# {counts}"
+    return f"{number}. [{title}]({url}) · {counts}"

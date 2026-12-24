@@ -38,21 +38,30 @@ def _digest(date):
 
 def test_digest_card_has_two_earlier_days_and_archive_link():
     days = [_digest(d) for d in ("2026-12-23", "2026-12-22", "2026-12-21", "2026-12-20")]
-    embed, buttons = hl.build_digest_card(days, {"2026-12-23": "https://jump/23", "2026-12-22": "https://jump/22"})
-    assert embed.title.endswith("Wednesday, December 23")
-    earlier = embed.fields[0].value
+    card = hl.build_digest_card(days, {"2026-12-23": "https://jump/23", "2026-12-22": "https://jump/22"})
+    head, stories, earlier = card.blocks
+    assert "Wednesday, December 23" in head
+    assert "**[Tern explained](https://discord.com/channels/1/2/3)**" in stories
     assert "https://jump/22" in earlier
     assert f"{hl.ARCHIVE_URL}/2026-12-21" in earlier  # no thread post: the site has it
     assert "Dec 20" not in earlier
-    assert buttons == [("Read full digest", "https://jump/23"), ("All past highlights", hl.ARCHIVE_URL)]
+    assert [b[2] for b in card.buttons] == ["https://jump/23", hl.ARCHIVE_URL]
 
 
 def test_questions_card():
     qs = [{"author_name": "a", "excerpt": f"how do I {i}?", "url": f"https://q/{i}"} for i in range(8)]
-    embed, buttons = hl.build_questions_card(qs, "https://thread")
-    assert "8 waiting" in embed.title and embed.description.count("\n") == 4
-    assert buttons == [("See all 8", "https://thread")]
-    assert "All caught up" in hl.build_questions_card([], "https://thread")[0].description
+    card = hl.build_questions_card(qs, "https://thread")
+    assert "8 waiting" in card.blocks[0] and card.blocks[1].count("https://q/") == hl.QUESTION_ROWS
+    assert card.buttons[0][0] == "See all 8"
+    assert "All caught up" in hl.build_questions_card([], "https://thread").blocks[0]
+
+
+def test_layout_is_valid_and_within_discords_text_limit():
+    long = {"author_name": "a" * 40, "excerpt": "w " * 200, "url": "https://discord.com/channels/" + "9" * 60}
+    card = hl.build_questions_card([long] * 12, "https://thread")
+    view = hl._layout("questions", card)
+    assert view.has_components_v2() and view.content_length() <= 4000
+    assert len(view.to_components()) == 1
 
 
 def test_pack_never_splits_a_line_or_returns_blank():
