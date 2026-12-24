@@ -22,6 +22,7 @@ from message_utils import split_long_message, fetch_referenced_message, is_disco
 from youtube_handler import is_youtube_url, scrape_youtube_content  # Import YouTube functions
 from summarization_tasks import daily_channel_summarization, morning_channel_summarization, set_discord_client, before_daily_summarization, daily_role_color_charging, frenbot_access_expiry_sweep  # Import summarization tasks
 from open_questions import daily_open_questions, set_discord_client as set_open_questions_client
+import highlights
 from config_validator import validate_config  # Import config validator
 from command_handler import handle_bot_command, handle_sum_day_command, handle_sum_hr_command  # Import command handlers
 from firecrawl_handler import scrape_url_content  # Import Firecrawl handler
@@ -977,6 +978,7 @@ async def _repost_with_fixed_links(message: discord.Message, author_display_name
     _remember_x_repost(repost.id, message.author.id)
     _remember_x_link_message(repost.id)
     await seed_links_dump_votes(repost, human_repost=True)
+    highlights.on_message(repost, repost_author=str(message.author.id))
 
     try:
         await message.delete()
@@ -1244,6 +1246,9 @@ async def on_ready():
         daily_open_questions.start()
         logger.info("Started daily open-questions task")
 
+    # #highlights cards (no-op unless HIGHLIGHTS_CHANNEL_ID)
+    highlights.start(bot)
+
     # Log details about each connected guild
     for guild in bot.guilds:
         logger.info(f'Connected to guild: {guild.name} (ID: {guild.id}) - {len(guild.members)} members')
@@ -1313,6 +1318,7 @@ async def on_message(message):
 
     # Mirror to techfriendcommunity (never raises; no-op unless enabled)
     await handle_bridge_message(message)
+    highlights.on_message(message)
 
     # Handle links dump channel logic first
     # This needs to happen before storing in database to avoid storing deleted messages
@@ -1871,6 +1877,17 @@ def _mark_message_summarized(message_id: int):
 @bot.event
 async def on_raw_message_delete(payload: discord.RawMessageDeleteEvent):
     await handle_bridge_message_delete(payload)
+    highlights.on_delete([payload.message_id])
+
+
+@bot.event
+async def on_raw_bulk_message_delete(payload: discord.RawBulkMessageDeleteEvent):
+    highlights.on_delete(payload.message_ids)
+
+
+@bot.event
+async def on_raw_reaction_remove(payload: discord.RawReactionActionEvent):
+    highlights.on_reaction(payload)
 
 
 async def seed_links_dump_votes(message: discord.Message, human_repost: bool = False) -> None:
@@ -1925,6 +1942,8 @@ async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
     """
     # The bot's own seed arrow is not a vote.
     me = bot.user
+    if me is None or payload.user_id != me.id:
+        highlights.on_reaction(payload)
     if not (me is not None and payload.user_id == me.id and str(payload.emoji) in VOTE_EMOJIS):
         await handle_bridge_reaction(payload)
     if str(payload.emoji) in VOTE_EMOJIS:

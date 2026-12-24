@@ -64,6 +64,36 @@ def test_identity_proxy_pitch_is_promotional():
     assert is_promotional(amon)
 
 
+def test_paid_remote_pitch_is_promotional():
+    """A salary plus an off-channel ask is a job pitch. A pay mention alone is not."""
+    skell = (
+        "Looking for people who are interested in remote work.\n\n"
+        "Salary: If you are good at remote work, $1800 monthly, Else $1000 monthly\n"
+        "Payment: weekly\n"
+        "Age: 19+\n"
+        "PC or Laptop\n\n"
+        "Msg me, then let's discuss about the work."
+    )
+    hiring = (
+        "HIRING – REMOTE WORK\n"
+        "Salary: $800–$1,700\n"
+        "Interested? Send a message for more details!"
+    )
+    partners = (
+        "am looking for partners who can work with me.\n"
+        "NO tech skill need, but enough salary...\n"
+        "If u wanna know more details, then msg me"
+    )
+    assert is_promotional(skell)
+    assert is_promotional(hiring)
+    assert is_promotional(partners)
+    assert not is_promotional("the api is $20 per month after the free messages")
+    assert not is_promotional("they are giving free $200 of credit")
+    assert not is_promotional("msg me when the build finishes")
+    assert not is_promotional("Hiring an engineer. Send a message if the salary of $100k works.")
+    assert not is_promotional("Anyone wants to buy the set. It's like $240 for 4. Message me.")
+
+
 def test_all_promo_history_says_delete(temp_database):
     for n, text in enumerate(("join https://discord.gg/aa", "free airdrop, DM me", "https://t.me/coins now")):
         record_message("42", "101", f"m{n}", text)
@@ -85,6 +115,16 @@ def test_one_ordinary_message_blocks_delete(temp_database):
 
     assert verdict.delete is False
     assert verdict.reason == "history is not all promotional"
+
+
+def test_blank_stored_message_does_not_block_a_pitch(temp_database):
+    """An empty join message is not ordinary chat. It must not shield a pitch."""
+    record_message("42", "101", "blank", "")
+
+    verdict = verdict_for("42", "101", "Salary $1800 monthly. Msg me about the work.")
+
+    assert verdict.delete is True
+    assert verdict.reason == "all stored messages are promotional"
 
 
 def test_first_message_that_is_promo_is_deleted(temp_database):
@@ -129,6 +169,17 @@ def test_judging_a_recorded_message_does_not_double_count(temp_database):
 
     assert verdict.total == 3
     assert verdict.delete is True
+
+
+def test_a_rerecorded_message_takes_the_new_verdict(temp_database):
+    """A pitch stored as ordinary chat must be correctable. The id stays one row."""
+    text = "Salary $1800 monthly. Msg me about the work."
+    database.record_promo_message("42", "101", "m1", text, False)
+    assert database.promo_message_counts("42", "101") == {"total": 1, "promo": 0}
+
+    record_message("42", "101", "m1", text)
+
+    assert database.promo_message_counts("42", "101") == {"total": 1, "promo": 1}
 
 
 def test_older_ordinary_message_blocks_delete(temp_database):

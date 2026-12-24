@@ -428,6 +428,9 @@ async def run_open_questions_once():
 
 @tasks.loop(hours=24)
 async def daily_open_questions():
+    # With #highlights on, its questions card replaces this nightly thread.
+    if getattr(config, "highlights_channel_id", None):
+        return
     await run_open_questions_once()
 
 

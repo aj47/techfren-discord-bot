@@ -9,6 +9,7 @@ from logging_config import logger
 from llm_handler import call_llm_for_summary, analyze_messages_for_points
 from message_utils import split_long_message
 import config # Assuming config.py is accessible
+import highlights
 
 # This variable will be set by the main bot script
 discord_client = None
@@ -54,7 +55,10 @@ def _summary_text_looks_truncated(summary_text):
     bullet = last.lstrip()
     if (
         bullet.startswith("•") or bullet.startswith("- ") or bullet.startswith("* ")
-    ) and not re.search(r"(\)|`|\.|!|\?)$", bullet):
+    ) and not re.search(r"(\)|`|\.|!|\?|<t:\d+(?::[tTdDfFR])?>)$", bullet):
+        # A bullet may legitimately end with a Discord timestamp such as
+        # <t:1795666890:t> (Links section, 2026-11-23..26 digests were all
+        # dropped for this). A half-written "<t:179" still counts as cut off.
         return True
     return False
 
@@ -117,10 +121,11 @@ async def _get_guild_member(guild, author_id):
     except Exception:
         return None
 
-async def run_daily_summarization_once(now: datetime | None = None):
+async def run_daily_summarization_once(now: datetime | None = None, announce: bool = False):
     """Run the daily channel summarization logic a single time.
 
     This is used both by the scheduled daily task and by one-off scripts/tests.
+    With `announce`, #general also gets one line pointing at the new digest.
     """
     if not discord_client:
         logger.error("Discord client not set in summarization_tasks. Aborting daily summarization.")
@@ -318,11 +323,20 @@ async def run_daily_summarization_once(now: datetime | None = None):
         all_channel_summary_channels = []
         all_channel_names = []
         if general_channel_id and general_guild_id:
+            # The digest is read by everyone and mirrored to the website, so it
+            # must not quote staff or members-only channels.
+            public_ids = None
+            if highlights.enabled():
+                public_ids = await highlights.public_channel_ids(
+                    ch['channel_id'] for ch in all_active_channels
+                )
             for channel_data in all_active_channels:
                 if str(channel_data.get('guild_id')) != str(general_guild_id):
                     continue
 
                 channel_id = channel_data['channel_id']
+                if public_ids is not None and str(channel_id) not in public_ids:
+                    continue
                 if channel_id not in messages_by_channel:
                     continue
 
@@ -435,7 +449,16 @@ async def run_daily_summarization_once(now: datetime | None = None):
                     if general_channel_id and str(channel_id) == str(general_channel_id) and point_awards_result:
                         append_points = (point_awards_result, max_points_per_day)
 
-                    await post_summary_to_reports_channel(channel_id, channel_name, yesterday, summary_text, append_points)
+                    if is_general_summary and metadata_scope == 'all_active_channels' and await highlights.publish_digest(
+                        yesterday.strftime('%Y-%m-%d'),
+                        summary_text,
+                        format_point_awards(*append_points) if append_points else None,
+                    ):
+                        if announce:
+                            await highlights.announce_digest(discord_client.get_channel(int(channel_id)))
+                    else:
+                        # #highlights is off or unreachable: post in the channel itself.
+                        await post_summary_to_reports_channel(channel_id, channel_name, yesterday, summary_text, append_points)
             except Exception as e:
                 logger.error(f"Error generating summary for channel {channel_name}: {str(e)}", exc_info=True)
 
@@ -474,7 +497,24 @@ async def daily_channel_summarization():
 @tasks.loop(time=time(8, 0, tzinfo=PACIFIC))
 async def morning_channel_summarization():
     """08:00 America/Los_Angeles digest. Same 24h lookback; overlap is intended."""
-    await run_daily_summarization_once()
+    await run_daily_summarization_once(announce=True)
+
+def format_point_awards(point_awards_result, max_points):
+    """The day's point awards, as the message that follows a digest."""
+    awards = point_awards_result.get('awards', [])
+    summary = point_awards_result.get('summary', 'Daily point awards based on community contributions.')
+    total_awarded = sum(award.get('points', 0) for award in awards)
+    text = (
+        f"\n\n---\n\n**🏆 Daily Community Points**\n\n{summary}\n\n"
+        f"**Point Awards ({total_awarded}/{max_points} points distributed):**\n\n"
+    )
+    for award in awards:
+        author_name = award.get('author_name', 'Unknown')
+        points = award.get('points', 0)
+        reason = award.get('reason', 'Contribution to the community')
+        text += f"• **{author_name}**: +{points} points - {reason}\n"
+    return text
+
 
 async def post_summary_to_reports_channel(channel_id, channel_name, date, summary_text, point_awards_data=None):
     """
@@ -526,22 +566,7 @@ async def post_summary_to_reports_channel(channel_id, channel_name, date, summar
 
             # If point awards data is provided, append it to the thread
             if point_awards_data:
-                point_awards_result, max_points = point_awards_data
-                awards = point_awards_result.get('awards', [])
-                summary_text_points = point_awards_result.get('summary', 'Daily point awards based on community contributions.')
-                total_awarded = sum(award.get('points', 0) for award in awards)
-
-                # Build point awards message
-                points_message = f"\n\n---\n\n**🏆 Daily Community Points**\n\n{summary_text_points}\n\n**Point Awards ({total_awarded}/{max_points} points distributed):**\n\n"
-
-                for award in awards:
-                    author_name = award.get('author_name', 'Unknown')
-                    points = award.get('points', 0)
-                    reason = award.get('reason', 'Contribution to the community')
-                    points_message += f"• **{author_name}**: +{points} points - {reason}\n"
-
-                # Split and send point awards in the thread
-                points_parts = await split_long_message(points_message)
+                points_parts = await split_long_message(format_point_awards(*point_awards_data))
                 for part in points_parts:
                     await thread.send(part, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
 
@@ -558,22 +583,7 @@ async def post_summary_to_reports_channel(channel_id, channel_name, date, summar
 
             # If point awards data is provided, append it to the channel
             if point_awards_data:
-                point_awards_result, max_points = point_awards_data
-                awards = point_awards_result.get('awards', [])
-                summary_text_points = point_awards_result.get('summary', 'Daily point awards based on community contributions.')
-                total_awarded = sum(award.get('points', 0) for award in awards)
-
-                # Build point awards message
-                points_message = f"\n\n---\n\n**🏆 Daily Community Points**\n\n{summary_text_points}\n\n**Point Awards ({total_awarded}/{max_points} points distributed):**\n\n"
-
-                for award in awards:
-                    author_name = award.get('author_name', 'Unknown')
-                    points = award.get('points', 0)
-                    reason = award.get('reason', 'Contribution to the community')
-                    points_message += f"• **{author_name}**: +{points} points - {reason}\n"
-
-                # Split and send point awards in the channel
-                points_parts = await split_long_message(points_message)
+                points_parts = await split_long_message(format_point_awards(*point_awards_data))
                 for part in points_parts:
                     await target_channel.send(part, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
 

@@ -95,6 +95,11 @@ if _summary_channel_ids_raw:
 else:
     summary_channel_ids = None
 
+# The #highlights channel: three self-updating cards (digest, open questions,
+# trending links). See highlights.py. Unset, the digest and the open-questions
+# thread are posted in #general as before.
+highlights_channel_id = os.getenv('HIGHLIGHTS_CHANNEL_ID')
+
 # Open-questions thread in #general (23:00 UTC, before the 00:00 prune)
 # Environment variables: OPEN_QUESTIONS_HOUR, OPEN_QUESTIONS_MINUTE,
 #                        OPEN_QUESTIONS_LOOKBACK_HOURS, OPEN_QUESTIONS_LIMIT

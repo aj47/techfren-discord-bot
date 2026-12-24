@@ -47,13 +47,18 @@ _PROMO_PATTERNS = (
     r"\bclaim (?:your |free )?(?:tokens|airdrop|nft)\b",
     r"\bearning \$\d+",
     r"\blimited time\b",
+    # Paid-remote pitch: states a salary and asks to continue in DMs.
+    # "Hiring a/an <role>" is a real job post and is excluded, in either
+    # order. A bare "dm me" does not match.
+    r"(?![\s\S]*\bhiring (?:an?|one)\b)\b(?:salary|\$\s?\d[\d,]*)\b(?:(?!\bhiring (?:an?|one)\b).){0,500}?(?:\bmsg me\b|\bmessage me\b|\bsend (?:me )?a message\b)",
+    r"(?![\s\S]*\bhiring (?:an?|one)\b)(?:\bmsg me\b|\bmessage me\b).{0,300}\b(?:salary|\$\s?\d[\d,]*)\b",
     # North Korea identity-proxy pitches. Checked against the archive: zero
     # ordinary messages match any of these.
     r"\bai training (?:platform|task)s?\b",
     r"(?:one|1) account\b.{0,40}\b(?:one|1) computer\b",
 )
 
-_PROMO_RE = re.compile("|".join(_PROMO_PATTERNS), re.IGNORECASE)
+_PROMO_RE = re.compile("|".join(_PROMO_PATTERNS), re.IGNORECASE | re.DOTALL)
 
 # A phrase miss only reaches the model when the text is long enough to be a
 # pitch. A short "hello" is not this scam, and the model costs money.
