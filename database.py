@@ -1493,7 +1493,7 @@ def get_recent_channel_summaries(days: int = 7, limit: int = 100) -> List[Dict[s
             cursor.execute(
                 """
                 SELECT channel_id, channel_name, guild_id, date, summary_text,
-                       message_count, active_users, created_at
+                       message_count, active_users, created_at, metadata
                 FROM channel_summaries
                 WHERE date >= ?
                 ORDER BY date DESC, created_at DESC
@@ -1512,7 +1512,8 @@ def get_recent_channel_summaries(days: int = 7, limit: int = 100) -> List[Dict[s
                     'summary_text': row['summary_text'],
                     'message_count': row['message_count'],
                     'active_users': row['active_users'],
-                    'created_at': row['created_at']
+                    'created_at': row['created_at'],
+                    'automated': '"automated_daily"' in (row['metadata'] or '')
                 })
 
         logger.info(f"Retrieved {len(summaries)} channel summaries from the last {days} days")

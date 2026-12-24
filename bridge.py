@@ -295,8 +295,19 @@ class Bridge:
     def _summary_rows(self) -> list[dict[str, Any]]:
         import database  # imported lazily so bridge.py stays standalone-runnable
 
-        rows = []
+        # The site keeps one summary per channel per day, but a day here can have
+        # several: two automated digests plus anything a member asked for. Send
+        # the last automated one, so a member's 2-hour recap never replaces it.
+        best: dict[tuple[str, str], dict[str, Any]] = {}
         for entry in database.get_recent_channel_summaries(days=_SUMMARY_DAYS, limit=_SUMMARY_LIMIT):
+            slot = (str(entry["channel_id"]), entry["date"])
+            rank = (bool(entry.get("automated")), str(entry.get("created_at") or ""))
+            held = best.get(slot)
+            if held is None or rank > (bool(held.get("automated")), str(held.get("created_at") or "")):
+                best[slot] = entry
+
+        rows = []
+        for entry in best.values():
             # Only summaries of channels we already mirror. A private channel's
             # summary must not reach a public web page.
             if int(entry["channel_id"]) not in self.channel_ids:
@@ -403,6 +414,11 @@ async def start_bridge(bot: discord.Client) -> None:
             return
         guild_id = _cfg("BRIDGE_GUILD_ID")
         excluded = {int(x) for x in (_cfg("BRIDGE_EXCLUDE_CHANNEL_IDS", "") or "").split(",") if x.strip()}
+        # #highlights is three bot cards, not a conversation; the site has its
+        # own page for the same content.
+        cards_channel = _cfg("highlights_channel_id") or _cfg("HIGHLIGHTS_CHANNEL_ID")
+        if cards_channel and cards_channel.isdigit():
+            excluded.add(int(cards_channel))
         if _bridge is None:
             _bridge = Bridge(url, secret, int(guild_id) if guild_id else None, excluded)
         await _bridge.start(bot)
