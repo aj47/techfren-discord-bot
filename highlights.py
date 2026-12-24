@@ -1,8 +1,8 @@
 """#highlights: three messages, edited in place, each with one thread behind it.
 
-    digest     the latest daily digest; its thread is the archive
     questions  unanswered questions; its thread is the full list
     trending   links people are reacting to; its thread is the longer lists
+    digest     the latest daily digest; its thread is the archive
 
 The channel never grows. A card shows a few lines and the detail is one click
 away. Card and thread ids live in the highlight_cards table so a restart edits
@@ -44,7 +44,7 @@ COLORS = {"digest": 0x8B3CFF, "questions": 0x3B82F6, "trending": 0xF97316}
 
 TOP_STORIES = 3
 EARLIER_DAYS = 2
-CARD_ROWS = 5
+LINK_ROWS = 3
 QUESTION_ROWS = 4
 THREAD_ROWS = 15
 WEEK_MINUTES = 10080  # longest auto-archive Discord allows
@@ -455,7 +455,7 @@ async def _refresh_questions() -> None:
 
 # -- trending ----------------------------------------------------------------
 def build_trending_card(rows: List[Dict[str, Any]], thread_url: str) -> CardContent:
-    lines = [trending.render_row(i, row, stacked=True) for i, row in enumerate(rows[:CARD_ROWS], 1)]
+    lines = [trending.render_row(i, row, stacked=True) for i, row in enumerate(rows[:LINK_ROWS], 1)]
     return CardContent(
         [
             "## 🔥 Trending links\n-# What people are voting on, replying to and sharing",
@@ -490,7 +490,7 @@ async def _refresh_trending() -> None:
     hot = tracker.ranked(hours=24 * 7, decay=True)
     today = tracker.ranked(hours=24)
     week = tracker.ranked(hours=24 * 7)
-    await tracker.fill_titles(discord_client, hot[:CARD_ROWS] + today[:THREAD_ROWS] + week[:THREAD_ROWS])
+    await tracker.fill_titles(discord_client, hot[:LINK_ROWS] + today[:THREAD_ROWS] + week[:THREAD_ROWS])
     card = await _open_card("trending")
     await card.show_list(trending_lists(today, week))
     await card.show(build_trending_card(hot, card.thread.jump_url))
@@ -510,9 +510,11 @@ async def refresh() -> None:
         return
     async with _lock:
         for name, step in (
-            ("digest", _refresh_digest),
+            # First run posts them in this order. The digest goes last because
+            # Discord opens a channel at the bottom.
             ("questions", _refresh_questions),
             ("trending", _refresh_trending),
+            ("digest", _refresh_digest),
         ):
             try:
                 await step()
